@@ -24,7 +24,7 @@
   button.ghost{background:none;border:1px solid var(--line);color:var(--text);padding:7px 12px;border-radius:8px;cursor:pointer;font-size:13px}
   button.ghost:hover{border-color:var(--muted)}
   /* scan screen */
-  #result{border-radius:20px;min-height:380px;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:32px;background:var(--panel);border:1px solid var(--line);transition:background .2s}
+  #result{border-radius:20px;min-height:380px;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:32px;background:var(--panel);border:1px solid var(--line)}
   #result.paid{background:var(--green);border-color:var(--green)}
   #result.unpaid{background:var(--red);border-color:var(--red)}
   #result.unknown{background:#3a3f3d}
@@ -65,7 +65,7 @@
     <button id="tabScan" class="on">Scan</button>
     <button id="tabMembers">Members</button>
   </nav>
-  <div id="dev"><i></i><span>Checking scanner…</span></div>
+  <div id="dev" title="Click to check the scanner again" style="cursor:pointer"><i></i><span>Checking scanner…</span></div>
   <button class="ghost" id="signOut">Sign out</button>
 </header>
 
@@ -87,7 +87,8 @@
     <div class="row">
       <button class="btn" id="scanBtn">Scan finger</button>
       <label class="chk"><input type="checkbox" id="auto"> Keep scanning automatically</label>
-      <span id="scanInfo" class="hint" style="margin:0"></span>
+      <span id="scanState" class="hint" style="margin:0;color:var(--text)"></span>
+      <span id="scanInfo" class="hint" style="margin:0 0 0 auto"></span>
     </div>
   </section>
 
@@ -178,12 +179,14 @@ async function sg(path, params){
     setDev(false);
     throw new Error(`Cannot reach the SecuGen service at ${SECUGEN}. Make sure the SecuGen WebAPI client is installed and running, and open ${SECUGEN}/SGIFPCapture once in this browser to accept its certificate.`);
   }
-  const j = await r.json();
+  let j;
+  try{ j = await r.json(); }catch(e){ throw new Error(`SecuGen service returned an unexpected reply (HTTP ${r.status}) – restart the SecuGen WebAPI client`); }
   setDev(true);
   if (j.ErrorCode && j.ErrorCode !== 0){
-    if (j.ErrorCode >= 10000) throw new Error(`SecuGen licence error ${j.ErrorCode}: the WebAPI client rejected this website. Put the licence string SecuGen gives you in SECUGEN_LICENSE at the top of the script.`);
-    if (j.ErrorCode >= 1000)  throw new Error(`SecuGen service error ${j.ErrorCode} – restart the SecuGen WebAPI client and try again`);
-    throw new Error(SG_ERRORS[j.ErrorCode] || `Scanner error ${j.ErrorCode}`);
+    const fail = msg => Object.assign(new Error(msg), { code:j.ErrorCode });
+    if (j.ErrorCode >= 10000) throw fail(`SecuGen licence error ${j.ErrorCode}: the WebAPI client rejected this website. Put the licence string SecuGen gives you in SECUGEN_LICENSE at the top of the script.`);
+    if (j.ErrorCode >= 1000)  throw fail(`SecuGen service error ${j.ErrorCode} – restart the SecuGen WebAPI client and try again`);
+    throw fail(SG_ERRORS[j.ErrorCode] || `Scanner error ${j.ErrorCode}`);
   }
   return j;
 }
@@ -193,28 +196,34 @@ async function capture(){
   return j.TemplateBase64;
 }
 async function score(t1, t2){
-  const j = await sg("SGIMatchScore", { template1:t1, template2:t2 });
-  return j.MatchingScore || 0;
+  try{ return (await sg("SGIMatchScore", { template1:t1, template2:t2 })).MatchingScore || 0; }
+  catch(e){ return (await sg("SGIMatchScore", { template1:t1, template2:t2 })).MatchingScore || 0; }  // one retry
 }
 
 /* 1:N identification against every enrolled member (runs on this laptop, no extra licence needed) */
+const STRONG_MATCH = 150;   // stop searching as soon as a match this strong is found
+let lastHits = [];          // members matched recently are checked first
+const rank = m => { const i = lastHits.indexOf(m.id); return i < 0 ? 1e9 : i; };
 async function identify(tpl, exceptId){
-  const pool = [];
-  for (const m of members){
-    if (m.id === exceptId) continue;
-    if (m.fp_template_1) pool.push([m, m.fp_template_1]);
-    if (m.fp_template_2) pool.push([m, m.fp_template_2]);
-  }
-  let best = { member:null, score:0 }, i = 0;
-  async function worker(){
-    while (i < pool.length && best.score < 180){          // 180+ = certain, stop early
-      const [m, t] = pool[i++];
-      const s = await score(tpl, t);
-      if (s > best.score) best = { member:m, score:s };
+  const enrolled = members.filter(m => m.fp_template_1 && m.id !== exceptId)
+    .sort((a,b) => rank(a) - rank(b));
+  let best = { member:null, score:0 };
+  for (const key of ["fp_template_1","fp_template_2"]){
+    const pool = enrolled.filter(m => m[key]);
+    let i = 0;
+    async function worker(){
+      while (i < pool.length && best.score < STRONG_MATCH){
+        const m = pool[i++];
+        const s = await score(tpl, m[key]);
+        if (s > best.score) best = { member:m, score:s };
+      }
     }
+    await Promise.all(Array.from({length:4}, worker));
+    if (best.score >= MATCH_THRESHOLD) break;            // found on the first template – skip second pass
   }
-  await Promise.all(Array.from({length:6}, worker));
-  return best.score >= MATCH_THRESHOLD ? best : { member:null, score:best.score };
+  if (best.score < MATCH_THRESHOLD) return { member:null, score:best.score };
+  lastHits = [best.member.id, ...lastHits.filter(x => x !== best.member.id)].slice(0, 50);
+  return best;
 }
 
 function setDev(ok){ const d=$("dev"); d.className = ok?"ok":"bad"; d.querySelector("span").textContent = ok?"Scanner service connected":"Scanner service not reachable"; }
@@ -227,6 +236,7 @@ async function loadMembers(){
     return;
   }
   members = data || [];
+  if (!members.length) toast("No members loaded. Sign out and sign in again, or check the database.", true);
   renderMembers();
   $("scanInfo").textContent = `${members.filter(m=>m.fp_template_1).length} of ${members.length} members registered`;
 }
@@ -238,31 +248,59 @@ async function updateMember(id, patch){
 }
 
 /* ---------- scan screen ---------- */
-let scanning = false;
+let scanning = false, resetTimer = null;
+const IDLE = `<div class="sub">Place a finger on the scanner</div>`;
 function showResult(cls, html){ const r=$("result"); r.className=cls; r.innerHTML=html; }
+function status(t){ $("scanState").textContent = t; }
+function beep(ok){
+  try{
+    const a = beep.ctx || (beep.ctx = new (window.AudioContext||window.webkitAudioContext)());
+    const o = a.createOscillator(), g = a.createGain();
+    o.type = ok ? "sine" : "square"; o.frequency.value = ok ? 880 : 220;
+    g.gain.value = 0.15; o.connect(g); g.connect(a.destination);
+    o.start(); o.stop(a.currentTime + (ok ? 0.25 : 0.6));
+  }catch(e){}
+}
+async function freshStatus(m){
+  // re-read payment status at scan time, so a change made on another device shows immediately
+  const { data } = await db.from("mosque_members").select("is_paid,paid_until,full_name").eq("id", m.id).maybeSingle();
+  if (data) Object.assign(m, data);
+  return m;
+}
 
 async function doScan(){
   if (scanning) return;
   scanning = true; $("scanBtn").disabled = true;
-  showResult("", `<div class="sub">Place finger on the scanner…</div>`);
+  status("Waiting for finger…");
+  let again = true;
   try{
     const tpl = await capture();
-    showResult("", `<div class="sub">Identifying…</div>`);
+    clearTimeout(resetTimer);
+    showResult("", `<div class="sub">Identifying…</div>`); status("");
     const { member, score:s } = await identify(tpl);
     if (!member){
       showResult("unpaid", `<div class="big">✗ NOT REGISTERED</div><div class="sub">Fingerprint not found. Register it from the Members tab.</div>`);
+      beep(false);
     } else {
+      await freshStatus(member);
       const paid = isPaid(member);
       showResult(paid?"paid":"unpaid", `<div class="big">${paid?"✓ PAID":"✗ NOT PAID"}</div>
         <div class="name">${esc(member.full_name)}</div><div class="sub">${esc(paidLabel(member))}</div>`);
+      beep(paid);
+      renderMembers();
       if (LOG_SCANS) db.from("attendance_log").insert({ member_id:String(member.id), full_name:member.full_name, was_paid:paid, score:s }).then(()=>{});
     }
+    resetTimer = setTimeout(() => showResult("", IDLE), 8000);
   }catch(e){
-    showResult("", `<div class="sub">${esc(e.message)}</div>`);
-    if (/reach/.test(e.message)) $("auto").checked = false;
+    if (e.code === 54 && $("auto").checked){
+      // nobody put a finger down in 10 s – just keep waiting quietly
+    } else {
+      showResult("", `<div class="sub">${esc(e.message)}</div>`);
+      if (!e.code) { $("auto").checked = false; again = false; }   // service unreachable – stop the loop
+    }
   }finally{
-    scanning = false; $("scanBtn").disabled = false;
-    if ($("auto").checked && !$("scanView").classList.contains("hidden")) setTimeout(doScan, 2500);
+    scanning = false; $("scanBtn").disabled = false; status("");
+    if (again && $("auto").checked && !$("scanView").classList.contains("hidden")) setTimeout(doScan, 1500);
   }
 }
 $("scanBtn").onclick = doScan;
@@ -395,9 +433,15 @@ $("loginForm").onsubmit = async e => {
 };
 $("signOut").onclick = async () => { await db.auth.signOut(); location.reload(); };
 
-// Check whether the SecuGen service is reachable (no finger needed)
-fetch(`${SECUGEN}/SGIMatchScore`, { method:"POST", body:"template1=&template2=&licstr=&templateFormat=ISO" })
-  .then(() => setDev(true)).catch(() => setDev(false));
+// Check whether the SecuGen service is reachable (no finger needed). Click the dot to re-check.
+function checkScanner(){
+  $("dev").className = ""; $("dev").querySelector("span").textContent = "Checking scanner…";
+  fetch(`${SECUGEN}/SGIMatchScore`, { method:"POST", body:"template1=&template2=&licstr=&templateFormat=ISO" })
+    .then(() => setDev(true)).catch(() => setDev(false));
+}
+$("dev").onclick = checkScanner;
+checkScanner();
+setInterval(() => { if (started && !scanning) loadMembers(); }, 120000);   // pick up changes from other devices
 </script>
 </body>
 </html>
