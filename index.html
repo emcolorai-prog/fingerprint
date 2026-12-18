@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mombasa Mosque | Fingerprint Station</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<style>
+  :root{--bg:#0f1714;--panel:#17221e;--line:#263530;--text:#eef3f0;--muted:#94a8a0;--green:#16a34a;--red:#dc2626;--amber:#d97706;--accent:#1f9d6b}
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text)}
+  header{display:flex;align-items:center;gap:16px;padding:14px 24px;border-bottom:1px solid var(--line);background:var(--panel)}
+  header h1{font-size:18px;margin:0;font-weight:600}
+  nav{display:flex;gap:6px;margin-left:24px}
+  nav button{background:none;border:1px solid transparent;color:var(--muted);padding:8px 16px;border-radius:8px;font-size:15px;cursor:pointer}
+  nav button.on{background:var(--bg);border-color:var(--line);color:var(--text)}
+  #dev{margin-left:auto;font-size:13px;color:var(--muted);display:flex;align-items:center;gap:8px}
+  #dev i{width:10px;height:10px;border-radius:50%;background:#555;display:inline-block}
+  #dev.ok i{background:var(--green)} #dev.bad i{background:var(--red)}
+  main{max-width:1000px;margin:0 auto;padding:24px}
+  .hidden{display:none!important}
+  button.btn{background:var(--accent);color:#fff;border:0;padding:10px 18px;border-radius:8px;font-size:15px;cursor:pointer;font-weight:600}
+  button.btn:disabled{opacity:.5;cursor:default}
+  button.ghost{background:none;border:1px solid var(--line);color:var(--text);padding:7px 12px;border-radius:8px;cursor:pointer;font-size:13px}
+  button.ghost:hover{border-color:var(--muted)}
+  /* scan screen */
+  #result{border-radius:20px;min-height:380px;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:32px;background:var(--panel);border:1px solid var(--line);transition:background .2s}
+  #result.paid{background:var(--green);border-color:var(--green)}
+  #result.unpaid{background:var(--red);border-color:var(--red)}
+  #result.unknown{background:#3a3f3d}
+  #result .big{font-size:64px;font-weight:800;letter-spacing:2px}
+  #result .name{font-size:36px;font-weight:600;margin-top:8px}
+  #result .sub{font-size:18px;opacity:.85;margin-top:10px}
+  .row{display:flex;gap:12px;align-items:center;margin-top:18px;flex-wrap:wrap}
+  label.chk{display:flex;gap:8px;align-items:center;color:var(--muted);font-size:14px}
+  /* members */
+  input[type=search]{flex:1;min-width:220px;background:var(--panel);border:1px solid var(--line);color:var(--text);padding:10px 14px;border-radius:8px;font-size:15px}
+  table{width:100%;border-collapse:collapse;margin-top:16px}
+  th,td{padding:10px 8px;border-bottom:1px solid var(--line);text-align:left;font-size:14px}
+  th{color:var(--muted);font-weight:500}
+  .pill{display:inline-block;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600}
+  .p-paid{background:#14532d;color:#86efac}.p-unpaid{background:#7f1d1d;color:#fecaca}
+  .p-fp{background:#1e3a5f;color:#bfdbfe}.p-nofp{background:#3f3f46;color:#d4d4d8}
+  td.act{display:flex;gap:6px;flex-wrap:wrap}
+  #msg{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#000;color:#fff;padding:12px 20px;border-radius:10px;font-size:14px;max-width:90vw;box-shadow:0 6px 24px #0008}
+  #msg.err{background:#7f1d1d}
+  dialog{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:14px;padding:24px;max-width:440px;width:92vw}
+  dialog::backdrop{background:#000a}
+  dialog h3{margin-top:0}
+  .steps div{padding:8px 0;color:var(--muted)} .steps div.now{color:var(--text);font-weight:600} .steps div.done{color:#86efac}
+  .hint{color:var(--muted);font-size:13px;margin-top:12px;line-height:1.5}
+  a{color:#7dd3fc}
+  .field{display:block;margin:10px 0}
+  .field span{display:block;font-size:13px;color:var(--muted);margin-bottom:4px}
+  .field input,.field textarea{width:100%;background:var(--bg);border:1px solid var(--line);color:var(--text);padding:9px 12px;border-radius:8px;font-size:15px;font-family:inherit}
+  #login{position:fixed;inset:0;background:var(--bg);display:flex;align-items:center;justify-content:center;z-index:50}
+  #login form{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:28px;width:min(380px,92vw)}
+  #login h2{margin:0 0 4px} .danger{color:#fca5a5!important;border-color:#7f1d1d!important}
+</style>
+</head>
+<body>
+<header>
+  <h1>Mombasa Mosque · Fingerprint Station</h1>
+  <nav>
+    <button id="tabScan" class="on">Scan</button>
+    <button id="tabMembers">Members</button>
+  </nav>
+  <div id="dev"><i></i><span>Checking scanner…</span></div>
+  <button class="ghost" id="signOut">Sign out</button>
+</header>
+
+<div id="login">
+  <form id="loginForm">
+    <h2>Mombasa Mosque</h2>
+    <div class="hint" style="margin:0 0 12px">Staff sign-in</div>
+    <label class="field"><span>Email</span><input type="email" id="lEmail" required autocomplete="username"></label>
+    <label class="field"><span>Password</span><input type="password" id="lPass" required autocomplete="current-password"></label>
+    <div id="lErr" class="hint" style="color:#fca5a5"></div>
+    <div class="row"><button class="btn" id="lBtn" type="submit">Sign in</button></div>
+  </form>
+</div>
+
+<main>
+  <!-- SCAN -->
+  <section id="scanView">
+    <div id="result"><div class="sub">Press <b>Scan finger</b>, then place the finger on the scanner</div></div>
+    <div class="row">
+      <button class="btn" id="scanBtn">Scan finger</button>
+      <label class="chk"><input type="checkbox" id="auto"> Keep scanning automatically</label>
+      <span id="scanInfo" class="hint" style="margin:0"></span>
+    </div>
+  </section>
+
+  <!-- MEMBERS -->
+  <section id="membersView" class="hidden">
+    <div class="row" style="margin-top:0">
+      <input type="search" id="q" placeholder="Search by name or phone">
+      <button class="ghost" id="reload">Refresh</button>
+      <button class="btn" id="addMember">+ Add member</button>
+    </div>
+    <table>
+      <thead><tr><th>Name</th><th>Phone</th><th>Payment</th><th>Fingerprint</th><th></th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </section>
+</main>
+
+<dialog id="enrollDlg">
+  <h3 id="enrollTitle">Register fingerprint</h3>
+  <div class="steps">
+    <div id="st1">1. Place finger on scanner</div>
+    <div id="st2">2. Lift, then place the same finger again</div>
+    <div id="st3">3. Save</div>
+  </div>
+  <div id="enrollMsg" class="hint"></div>
+  <div class="row"><button class="btn" id="enrollStart">Start</button><button class="ghost" id="enrollClose">Close</button></div>
+</dialog>
+
+<dialog id="memberDlg">
+  <form id="memberForm" method="dialog">
+    <h3 id="memberTitle">Add member</h3>
+    <label class="field"><span>Full name *</span><input id="fName" required></label>
+    <label class="field"><span>Phone</span><input id="fPhone"></label>
+    <label class="field"><span>Email</span><input id="fEmail" type="email"></label>
+    <label class="field"><span>Member since</span><input id="fSince" type="date"></label>
+    <label class="field"><span>Notes</span><textarea id="fNotes" rows="2"></textarea></label>
+    <div class="row">
+      <button class="btn" id="fSave" type="submit">Save</button>
+      <button class="ghost" id="fCancel" type="button">Cancel</button>
+      <button class="ghost danger" id="fDelete" type="button" style="margin-left:auto">Delete member</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="msg" class="hidden"></div>
+
+<script>
+/* ===================== SETTINGS ===================== */
+const SUPABASE_URL = "https://ufjbjrjvifeywfxyjesa.supabase.co";
+const SUPABASE_KEY = "sb_publishable_CIoBHfTxIZO97WG6g0ytgw_kICigz_C";        // publishable key
+const SECUGEN      = "https://localhost:8443";   // SecuGen WebAPI client (SgiBioSrv) on this laptop
+const SECUGEN_LICENSE = "";                       // licence string from SecuGen, if they issue one for this domain
+const MATCH_THRESHOLD = 100;  // SecuGen score 0–199. 100 = SecuGen demo default. Raise to be stricter.
+const CAPTURE_QUALITY = 50;   // minimum image quality (1–100)
+const LOG_SCANS = true;       // write every scan to attendance_log
+/* ==================================================== */
+
+const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+const $ = id => document.getElementById(id);
+let members = [];
+
+/* ---------- helpers ---------- */
+function toast(t, err){ const m=$("msg"); m.textContent=t; m.className=err?"err":""; clearTimeout(toast.t); toast.t=setTimeout(()=>m.className="hidden",4500); }
+const esc = s => String(s ?? "").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const today = () => new Date().toISOString().slice(0,10);
+function isPaid(m){ return !!m.is_paid && (!m.paid_until || m.paid_until >= today()); }
+function paidLabel(m){
+  if (isPaid(m)) return m.paid_until ? `Paid until ${m.paid_until}` : "Paid";
+  if (m.is_paid && m.paid_until) return `Expired ${m.paid_until}`;
+  return "Not paid";
+}
+
+/* ---------- SecuGen WebAPI ---------- */
+const SG_ERRORS = {51:"System file load failure",52:"Sensor chip initialization failed",53:"Device not found – check the USB cable",
+  54:"No finger detected (timeout) – try again",55:"No device available",56:"Driver load failed – reinstall SecuGen driver",
+  57:"Wrong image",58:"Lack of USB bandwidth",59:"Scanner busy",60:"Cannot read device serial number",61:"Unsupported device",
+  63:"SecuGen service did not start – try again"};
+
+async function sg(path, params){
+  // Same request format as SecuGen's official WebAPI demo (webapi.secugen.com/Demo3):
+  // POST to https://localhost:8443/<endpoint>, body "a=1&b=2" sent as plain text.
+  const body = Object.entries({ ...params, licstr:SECUGEN_LICENSE, templateFormat:"ISO" })
+    .map(([k,v]) => k + "=" + encodeURIComponent(v)).join("&");
+  let r;
+  try{
+    r = await fetch(`${SECUGEN}/${path}`, { method:"POST", body });
+  }catch(e){
+    setDev(false);
+    throw new Error(`Cannot reach the SecuGen service at ${SECUGEN}. Make sure the SecuGen WebAPI client is installed and running, and open ${SECUGEN}/SGIFPCapture once in this browser to accept its certificate.`);
+  }
+  const j = await r.json();
+  setDev(true);
+  if (j.ErrorCode && j.ErrorCode !== 0){
+    if (j.ErrorCode >= 10000) throw new Error(`SecuGen licence error ${j.ErrorCode}: the WebAPI client rejected this website. Put the licence string SecuGen gives you in SECUGEN_LICENSE at the top of the script.`);
+    if (j.ErrorCode >= 1000)  throw new Error(`SecuGen service error ${j.ErrorCode} – restart the SecuGen WebAPI client and try again`);
+    throw new Error(SG_ERRORS[j.ErrorCode] || `Scanner error ${j.ErrorCode}`);
+  }
+  return j;
+}
+async function capture(){
+  const j = await sg("SGIFPCapture", { Timeout:"10000", Quality:String(CAPTURE_QUALITY), imageWSQRate:"0.75" });
+  if (!j.TemplateBase64) throw new Error("Scanner returned no template – try again");
+  return j.TemplateBase64;
+}
+async function score(t1, t2){
+  const j = await sg("SGIMatchScore", { template1:t1, template2:t2 });
+  return j.MatchingScore || 0;
+}
+
+/* 1:N identification against every enrolled member (runs on this laptop, no extra licence needed) */
+async function identify(tpl, exceptId){
+  const pool = [];
+  for (const m of members){
+    if (m.id === exceptId) continue;
+    if (m.fp_template_1) pool.push([m, m.fp_template_1]);
+    if (m.fp_template_2) pool.push([m, m.fp_template_2]);
+  }
+  let best = { member:null, score:0 }, i = 0;
+  async function worker(){
+    while (i < pool.length && best.score < 180){          // 180+ = certain, stop early
+      const [m, t] = pool[i++];
+      const s = await score(tpl, t);
+      if (s > best.score) best = { member:m, score:s };
+    }
+  }
+  await Promise.all(Array.from({length:6}, worker));
+  return best.score >= MATCH_THRESHOLD ? best : { member:null, score:best.score };
+}
+
+function setDev(ok){ const d=$("dev"); d.className = ok?"ok":"bad"; d.querySelector("span").textContent = ok?"Scanner service connected":"Scanner service not reachable"; }
+
+/* ---------- data ---------- */
+async function loadMembers(){
+  const { data, error } = await db.from("mosque_members").select("*").order("full_name",{ascending:true});
+  if (error){
+    toast(/column|is_paid|fp_template/.test(error.message) ? "Database not set up yet – run 1_supabase_setup.sql in Supabase." : error.message, true);
+    return;
+  }
+  members = data || [];
+  renderMembers();
+  $("scanInfo").textContent = `${members.filter(m=>m.fp_template_1).length} of ${members.length} members registered`;
+}
+async function updateMember(id, patch){
+  const { error } = await db.from("mosque_members").update(patch).eq("id", id);
+  if (error) throw new Error(error.message);
+  Object.assign(members.find(m=>m.id===id), patch);
+  renderMembers();
+}
+
+/* ---------- scan screen ---------- */
+let scanning = false;
+function showResult(cls, html){ const r=$("result"); r.className=cls; r.innerHTML=html; }
+
+async function doScan(){
+  if (scanning) return;
+  scanning = true; $("scanBtn").disabled = true;
+  showResult("", `<div class="sub">Place finger on the scanner…</div>`);
+  try{
+    const tpl = await capture();
+    showResult("", `<div class="sub">Identifying…</div>`);
+    const { member, score:s } = await identify(tpl);
+    if (!member){
+      showResult("unpaid", `<div class="big">✗ NOT REGISTERED</div><div class="sub">Fingerprint not found. Register it from the Members tab.</div>`);
+    } else {
+      const paid = isPaid(member);
+      showResult(paid?"paid":"unpaid", `<div class="big">${paid?"✓ PAID":"✗ NOT PAID"}</div>
+        <div class="name">${esc(member.full_name)}</div><div class="sub">${esc(paidLabel(member))}</div>`);
+      if (LOG_SCANS) db.from("attendance_log").insert({ member_id:String(member.id), full_name:member.full_name, was_paid:paid, score:s }).then(()=>{});
+    }
+  }catch(e){
+    showResult("", `<div class="sub">${esc(e.message)}</div>`);
+    if (/reach/.test(e.message)) $("auto").checked = false;
+  }finally{
+    scanning = false; $("scanBtn").disabled = false;
+    if ($("auto").checked && !$("scanView").classList.contains("hidden")) setTimeout(doScan, 2500);
+  }
+}
+$("scanBtn").onclick = doScan;
+$("auto").onchange = e => { if (e.target.checked) doScan(); };
+
+/* ---------- members screen ---------- */
+function renderMembers(){
+  const q = $("q").value.toLowerCase();
+  const list = members.filter(m => `${m.full_name||""} ${m.phone||""}`.toLowerCase().includes(q));
+  $("rows").innerHTML = list.map(m => `<tr>
+    <td>${esc(m.full_name)}</td><td>${esc(m.phone)}</td>
+    <td><span class="pill ${isPaid(m)?"p-paid":"p-unpaid"}">${esc(paidLabel(m))}</span></td>
+    <td><span class="pill ${m.fp_template_1?"p-fp":"p-nofp"}">${m.fp_template_1?"Registered":"Not registered"}</span></td>
+    <td class="act">
+      <button class="ghost" data-a="edit" data-id="${m.id}">Edit</button>
+      <button class="ghost" data-a="enroll" data-id="${m.id}">${m.fp_template_1?"Re-register finger":"Register finger"}</button>
+      ${isPaid(m)
+        ? `<button class="ghost" data-a="unpaid" data-id="${m.id}">Mark unpaid</button>`
+        : `<button class="ghost" data-a="paid" data-id="${m.id}">Mark paid</button>`}
+    </td></tr>`).join("") || `<tr><td colspan="5" class="hint">No members found</td></tr>`;
+}
+$("q").oninput = renderMembers;
+$("reload").onclick = loadMembers;
+$("rows").onclick = async e => {
+  const b = e.target.closest("button[data-a]"); if (!b) return;
+  const m = members.find(x => String(x.id) === b.dataset.id); if (!m) return;
+  try{
+    if (b.dataset.a === "enroll") return openEnroll(m);
+    if (b.dataset.a === "edit") return openMember(m);
+    if (b.dataset.a === "paid"){
+      const until = prompt(`Mark ${m.full_name} as PAID.\n\nPaid until (YYYY-MM-DD), or leave empty for no expiry:`, "");
+      if (until === null) return;
+      if (until && !/^\d{4}-\d{2}-\d{2}$/.test(until.trim())) return toast("Use the date format YYYY-MM-DD", true);
+      await updateMember(m.id, { is_paid:true, paid_until: until.trim() || null });
+      toast(`${m.full_name} marked paid`);
+    }
+    if (b.dataset.a === "unpaid"){ await updateMember(m.id, { is_paid:false }); toast(`${m.full_name} marked unpaid`); }
+  }catch(err){ toast(err.message, true); }
+};
+
+/* ---------- enrolment (first-time registration) ---------- */
+let enrollMember = null;
+function step(n){ [1,2,3].forEach(i => $("st"+i).className = i<n?"done":i===n?"now":""); }
+function openEnroll(m){
+  enrollMember = m; $("auto").checked = false;
+  $("enrollTitle").textContent = `Register fingerprint – ${m.full_name}`;
+  $("enrollMsg").textContent = "Use the same finger both times (e.g. right index finger)."; step(0);
+  $("enrollStart").disabled = false; $("enrollDlg").showModal();
+}
+$("enrollClose").onclick = () => $("enrollDlg").close();
+$("enrollStart").onclick = async () => {
+  const m = enrollMember, msg = $("enrollMsg");
+  $("enrollStart").disabled = true;
+  try{
+    step(1); msg.textContent = "Place finger on the scanner…";
+    const t1 = await capture();
+    const dup = await identify(t1, m.id);
+    if (dup.member) throw new Error(`This finger is already registered to ${dup.member.full_name}.`);
+    step(2); msg.textContent = "Lift your finger, then place the same finger again…";
+    await new Promise(r => setTimeout(r, 1200));
+    const t2 = await capture();
+    const s = await score(t1, t2);
+    if (s < MATCH_THRESHOLD) throw new Error(`The two scans don't match (score ${s}). Press Start and try again with the same finger.`);
+    step(3); msg.textContent = "Saving…";
+    await updateMember(m.id, { fp_template_1:t1, fp_template_2:t2, fp_enrolled_at:new Date().toISOString() });
+    step(4); msg.textContent = `Done. ${m.full_name} can now scan in.`;
+    toast(`Fingerprint registered for ${m.full_name}`);
+    $("scanInfo").textContent = `${members.filter(x=>x.fp_template_1).length} of ${members.length} members registered`;
+  }catch(e){ msg.textContent = e.message; step(0); }
+  $("enrollStart").disabled = false;
+};
+
+/* ---------- tabs + start ---------- */
+function tab(name){
+  $("scanView").classList.toggle("hidden", name!=="scan");
+  $("membersView").classList.toggle("hidden", name!=="members");
+  $("tabScan").classList.toggle("on", name==="scan");
+  $("tabMembers").classList.toggle("on", name==="members");
+  if (name === "members") $("auto").checked = false;
+}
+$("tabScan").onclick = () => tab("scan");
+$("tabMembers").onclick = () => tab("members");
+
+/* ---------- add / edit / delete member ---------- */
+let editing = null;
+function openMember(m){
+  editing = m || null;
+  $("memberTitle").textContent = m ? `Edit – ${m.full_name}` : "Add member";
+  $("fName").value = m?.full_name || ""; $("fPhone").value = m?.phone || ""; $("fEmail").value = m?.email || "";
+  $("fSince").value = m?.member_since || today(); $("fNotes").value = m?.notes || "";
+  $("fDelete").classList.toggle("hidden", !m);
+  $("memberDlg").showModal(); $("fName").focus();
+}
+$("addMember").onclick = () => openMember(null);
+$("fCancel").onclick = () => $("memberDlg").close();
+$("memberForm").onsubmit = async e => {
+  e.preventDefault();
+  const row = { full_name:$("fName").value.trim(), phone:$("fPhone").value.trim()||null, email:$("fEmail").value.trim()||null,
+                member_since:$("fSince").value||null, notes:$("fNotes").value.trim()||null };
+  if (!row.full_name) return;
+  $("fSave").disabled = true;
+  const { error } = editing
+    ? await db.from("mosque_members").update(row).eq("id", editing.id)
+    : await db.from("mosque_members").insert(row);
+  $("fSave").disabled = false;
+  if (error) return toast(error.message, true);
+  $("memberDlg").close(); toast(editing ? "Member updated" : "Member added"); loadMembers();
+};
+$("fDelete").onclick = async () => {
+  if (!editing || !confirm(`Delete ${editing.full_name}? This cannot be undone.`)) return;
+  const { error } = await db.from("mosque_members").delete().eq("id", editing.id);
+  if (error) return toast(error.message, true);
+  $("memberDlg").close(); toast("Member deleted"); loadMembers();
+};
+
+/* ---------- staff sign-in ---------- */
+let started = false;
+function start(){
+  $("login").classList.add("hidden");
+  if (started) return; started = true;
+  loadMembers();
+}
+db.auth.getSession().then(({ data }) => { if (data.session) start(); });
+$("loginForm").onsubmit = async e => {
+  e.preventDefault(); $("lErr").textContent = ""; $("lBtn").disabled = true;
+  const { error } = await db.auth.signInWithPassword({ email:$("lEmail").value.trim(), password:$("lPass").value });
+  $("lBtn").disabled = false;
+  if (error) return $("lErr").textContent = error.message === "Invalid login credentials" ? "Wrong email or password" : error.message;
+  start();
+};
+$("signOut").onclick = async () => { await db.auth.signOut(); location.reload(); };
+
+// Check whether the SecuGen service is reachable (no finger needed)
+fetch(`${SECUGEN}/SGIMatchScore`, { method:"POST", body:"template1=&template2=&licstr=&templateFormat=ISO" })
+  .then(() => setDev(true)).catch(() => setDev(false));
+</script>
+</body>
+</html>
